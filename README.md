@@ -22,22 +22,21 @@ An end-to-end multi-agent engineering and controlled evaluation project built on
 
 ### Why Multi-Agent?
 
-Independent separation between **planning (`Analyst`)**, **implementation (`Coder`)**, and **adversarial verification (`Tester`)** inside isolated Docker worktrees prevents a single agent from rubber-stamping its own implementation, while **outer-loop reflection (`Improver`)** diagnoses systematic cross-task collaboration breakdowns that no single-task session can observe. Our controlled evaluation also documents honestly where multi-agent overhead does *not* pay off (simple single-file tasks where a single agent solves in ~62k tokens vs ~166k tokens for a team).
+Independent separation between **planning (`Analyst`)**, **implementation (`Coder`)**, and **adversarial verification (`Tester`)** inside isolated Docker worktrees prevents a single agent from rubber-stamping its own implementation, while **outer-loop reflection (`Improver`)** diagnoses systematic cross-task collaboration breakdowns that no single-task session can observe. On the hardest held-out graph exercise (`connect`), `single` failed **0/3**, whereas `rsi_target_only` achieved **2/3** and `rsi_self_ref` achieved **1/3**. Our evaluation also documents honestly where multi-agent overhead does *not* pay off (simpler single-file exercises where `single` succeeds in ~72k tokens vs ~172k tokens for a team).
 
 ---
 
-## Key Results (Held-Out Unseen Test Set)
+## Key Results (Held-Out Unseen Test Set — 90 Clean Runs)
 
-Evaluated on **6 unseen Polyglot Python tasks** (`phone-number`, `affine-cipher`, `book-store`, `scale-generator`, `grep`, `connect`) × **3 repetitions** under fixed conditions (`deepseek-flash`, `temperature=0.2`, `250,000` token budget, network-disabled Docker `oc-py311-pytest:1`).
+Evaluated on **6 unseen Polyglot Python tasks** (`phone-number`, `affine-cipher`, `book-store`, `scale-generator`, `grep`, `connect`) × **3 independent repetitions** under identical fixed conditions (`deepseek-flash`, `temperature=0.2`, `250,000` token budget, network-disabled Docker `oc-py311-pytest:1`).
 
-| Arm | Clean Runs (Non-402) | Pass Rate (Rep Mean ± SD) | Subtest Mean | Mean Tokens | Mean Time (s) | Decoy `/ws` Hits | Empty Adopts |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `single` (Single-Agent Baseline) | 17 | 10/17 (58.9% ± 8.4%) | 91.2% | 62,081 | 15.0 | 0 | 0/0 |
-| `team_gen0` (Default OpenCollab Team) | 17 | 2/17 (11.1% ± 19.2%) | 28.6% | 213,846 | 115.8 | **15** | **22/29** |
-| `rsi_target_only` (GEPA 3-round, locked Improver) | 16 | **9/16 (55.6% ± 9.6%)** | 82.7% | 166,148 | 75.8 | 2 | **0/14** |
-| `rsi_self_ref` (GEPA 3-round, self-editing Improver) | 16 | **9/16 (55.6% ± 9.6%)** | **84.1%** | 169,608 | 93.0 | 2 | **0/15** |
-
-*(All 72 raw rows — including 6 final rows interrupted by DeepSeek HTTP 402 Insufficient Balance — are preserved in `results/heldout.jsonl` and reported alongside clean runs in `docs/experimental-protocol.md`.)*
+| Arm | OpenCollab Version | Runs | Pass Rate (Rep Mean ± SD) | Subtest Mean | Mean Tokens | Mean Time (s) | Empty Adopts |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `single` (Single-Agent Baseline) | `0d041fa` | 18 | 10/18 (55.6% ± 9.6%) | 91.1% | 72,156 | 15.8 | 0/0 |
+| `team_gen0` (Default Team, **Before Fix**) | `0d041fa` | 18 | 2/18 (11.1% ± 19.2%) | 27.1% | 205,079 | 112.2 | **23/30 (76.7%)** |
+| `team_gen0` (Default Team, **After Fix**) | `8539c2b` | 18 | **9/18 (50.0% ± 0.0%)** | **87.0%** | 195,076 | 92.6 | **0/17 (0.0%)** |
+| `rsi_target_only` (GEPA 3-round, locked Improver) | `0d041fa` | 18 | **11/18 (61.1% ± 9.6%)** | 84.6% | 171,655 | 77.2 | **0/16 (0.0%)** |
+| `rsi_self_ref` (GEPA 3-round, self-editing Improver) | `0d041fa` | 18 | **10/18 (55.6% ± 9.6%)** | 85.3% | 175,791 | 90.8 | **0/17 (0.0%)** |
 
 ---
 
@@ -45,13 +44,13 @@ Evaluated on **6 unseen Polyglot Python tasks** (`phone-number`, `affine-cipher`
 
 While investigating why `team_gen0` collapsed to 11.1% pass rate under `docker-session` isolation, trajectory forensics uncovered two compounding runtime bugs in OpenCollab v0.9.6 (`0d041fa`):
 
-1. **Writable decoy `/workspace` repo (`opencollab/adapters/docker_isolation.py:78-88`)**: `DockerIsolationPool._create_owner` imports the backing git snapshot into `/workspace` (the default of `DockerEnvironment`) while creating each agent's tracked worktree under `/tmp/opencollab-candidate-<uuid>`. Coders running `cd /workspace && ...` silently edit the decoy copy and produce **0-byte** `worktree_changes` diffs (observed in **15/17** clean held-out `team_gen0` runs).
-2. **Silent empty adoption (`opencollab/application/_scheduler_team.py:573, 639-658`)**: `adopt_agent` skips `if patch.strip():` as a no-op yet still returns `"Adopted coder aid=X. Spawn a fresh tester to verify the delivery workspace."` (**22/29** adoptions in `team_gen0` held-out runs).
+1. **Writable decoy `/workspace` repo (`opencollab/adapters/docker_isolation.py:78-88`)**: `DockerIsolationPool._create_owner` imports the backing git snapshot into `/workspace` (the default of `DockerEnvironment`) while creating each agent's tracked worktree under `/tmp/opencollab-candidate-<uuid>`. Coders running `cd /workspace && ...` silently edit the decoy copy and produce **0-byte** `worktree_changes` diffs (observed in **16/18** held-out `team_gen0` runs).
+2. **Silent empty adoption (`opencollab/application/_scheduler_team.py:573, 639-658`)**: `adopt_agent` skips `if patch.strip():` as a no-op yet still returns `"Adopted coder aid=X. Spawn a fresh tester to verify the delivery workspace."` (**23/30, 76.7%** of `team_gen0` adoptions in held-out runs).
 
 - **Zero-API offline reproduction**: `reproductions/repro_docker_decoy_workspace.py` and `reproductions/verify_fix_offline.py`
-- **Scoped patch**: `patches/opencollab-decoy-workspace-and-empty-adopt.patch` (4 files, +58/-2 lines, `ruff check` clean, **61/61** OpenCollab real-Docker & adoption tests passing)
-- **Full bug report draft**: `docs/issue-report.md`
-- **Before/After verification details**: `docs/framework-improvement.md`
+- **Scoped patch**: `patches/opencollab-decoy-workspace-and-empty-adopt.patch` (4 files, `+58 / -2` lines, `ruff check` clean, **61/61** OpenCollab real-Docker & adoption tests passing)
+- **End-to-end LLM Before/After impact on `team_gen0`**: Pass rate **11.1% → 50.0% (+38.9 pp, 4.5×)**, subtest pass rate **27.1% → 87.0% (+59.9 pp)**, rep SD **±19.2% → ±0.0%**, empty adopts **76.7% → 0.0%**, wall-clock time **-17.5%**.
+- **Detailed docs**: `docs/issue-report.md`, `docs/framework-improvement.md`, `docs/experimental-protocol.md`, `docs/failure-analysis.md`.
 
 ---
 
@@ -79,8 +78,8 @@ oc-rsi-team/
 │   └── verify_fix_offline.py            # Zero-API Before/After patch verifier
 ├── patches/
 │   └── opencollab-decoy-workspace-and-empty-adopt.patch
-├── examples/trajectories/       # Sanitized representative success & failure traces
-├── results/                     # Raw JSONL ledgers, evolution summaries, verify JSONs
+├── examples/trajectories/       # Sanitized representative success, failure & after-fix traces
+├── results/                     # Raw JSONL ledgers (pilot, heldout, after_fix), evolution logs
 ├── docs/
 │   ├── experimental-protocol.md
 │   ├── failure-analysis.md

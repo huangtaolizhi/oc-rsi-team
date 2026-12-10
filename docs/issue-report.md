@@ -34,7 +34,8 @@ When running a Team with `isolation: docker-session` via the Python SDK (`OpenCo
 
 **Empirical impact (controlled benchmark, `deepseek-flash`, 250k token budget):**
 - Across 12 pilot runs of the default Team (`team_gen0`) on Polyglot Python tasks: **8/12 runs** triggered `/workspace` decoy edits, **12/16 (75.0%)** `adopt_agent` calls silently adopted 0-byte diffs, and pass rate collapsed to **2/12 (16.7%)** (vs. **9/12, 75.0%** for standalone single-agent `DockerEnvironment`).
-- Across 17 non-billing-interrupted held-out test runs of `team_gen0`: **15/17 (88.2%)** hit the `/workspace` decoy, **22/29 (75.9%)** `adopt_agent` calls were silent empty adoptions, and pass rate was **2/17 (11.8%)** (vs. **10/17, 58.8%** for single-agent).
+- Across 18 held-out test runs of `team_gen0` (6 unseen Polyglot Python tasks × 3 repetitions): **16/18 (88.9%)** hit the `/workspace` decoy, **23/30 (76.7%)** `adopt_agent` calls were silent empty adoptions, and pass rate was **2/18 (11.1% ± 19.2%)** with **27.1%** mean subtest pass rate (vs. **10/18, 55.6%** for standalone single-agent).
+- **Measured Before/After impact of the proposed patch** (exact same 18 runs of unmodified `team_gen0`): full-task pass rate jumped from **2/18 (11.1% ± 19.2%) to 9/18 (50.0% ± 0.0%)**, subtest pass rate jumped from **27.1% to 87.0%**, silent empty adoptions dropped from **23/30 (76.7%) to 0/17 (0.0%)**, and mean wall-clock time decreased by **17.5%** (112.2s -> 92.6s).
 
 ---
 
