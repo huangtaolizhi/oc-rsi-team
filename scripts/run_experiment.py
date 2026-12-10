@@ -143,6 +143,9 @@ def cmd_eval(args: argparse.Namespace) -> None:
         elif arm == "rsi_self_ref":
             p = PROJECT_ROOT / "runs" / "evolve_self_ref" / "best_candidate" / "team.yaml"
             arm_configs[arm] = p
+        elif arm == "verified_gate_team":
+            p = PROJECT_ROOT / "configs" / "verified_gate_team" / "team.yaml"
+            arm_configs[arm] = p
         else:
             raise ValueError(f"Unknown arm: {arm}")
 

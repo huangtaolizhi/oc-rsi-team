@@ -194,6 +194,7 @@ def main() -> None:
         ("pilot", "results/pilot.jsonl"),
         ("heldout", "results/heldout.jsonl"),
         ("after_fix_team_gen0", "results/after_fix_team_gen0.jsonl"),
+        ("verified_gate_live", "results/verified_gate_live.jsonl"),
     ]:
         p = root / rel
         if p.exists():

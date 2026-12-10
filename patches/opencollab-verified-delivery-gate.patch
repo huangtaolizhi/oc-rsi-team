@@ -1,0 +1,990 @@
+diff --git a/opencollab/adapters/docker_isolation.py b/opencollab/adapters/docker_isolation.py
+index abb2d7a..91ba40e 100644
+--- a/opencollab/adapters/docker_isolation.py
++++ b/opencollab/adapters/docker_isolation.py
+@@ -75,7 +75,16 @@ class DockerIsolationPool:
+             enable_adoption=True, owned_save_dir=self._owned_save_dir,
+             owned_output_paths=self._owned_output_paths,
+         )
+-        owner = _DockerOwner(DockerEnvironment(options=self._options, init_process=True), [source_pool])
++        backing_workspace = f"/tmp/opencollab-backing-{uuid.uuid4().hex}"
++        owner = _DockerOwner(
++            DockerEnvironment(
++                workspace=backing_workspace,
++                exec_workdir="/",
++                options=self._options,
++                init_process=True,
++            ),
++            [source_pool],
++        )
+         self._owners.append(owner)
+         candidate = await source_pool.acquire(role, source=source)
+         workspace = await _import_snapshot(candidate, owner.container)
+diff --git a/opencollab/adapters/tools/spawn.py b/opencollab/adapters/tools/spawn.py
+index a64ff6d..ee88a65 100644
+--- a/opencollab/adapters/tools/spawn.py
++++ b/opencollab/adapters/tools/spawn.py
+@@ -48,6 +48,12 @@ class SpawnAgentTool(Tool):
+                 "description": "Findings / file excerpts / constraints you already "
+                 "have. Pass it so the specialist needn't re-discover what you know.",
+             },
++            "verify_aid": {
++                "type": "integer",
++                "minimum": 1,
++                "description": "Optional completed coder aid to verify in an isolated "
++                "candidate snapshot before calling adopt_agent (used with delivery_gate).",
++            },
+         },
+         "required": ["role", "task"],
+     }
+@@ -66,14 +72,25 @@ class SpawnAgentTool(Tool):
+             return f"Not spawned: invalid role identity ({exc})."
+         task = params["task"]
+         context = params.get("context", "")
++        verify_aid = params.get("verify_aid")
+         parent_aid = runtime.aid
+         # Scheduler.spawn is the authoritative single-flight boundary. Convert
+         # its domain-specific conflict into a synchronous tool result so no
+         # pending row is registered for the rejected duplicate.
+         try:
+-            aid = await self._scheduler.spawn(
+-                parent_aid, role, task, context, tool_call_id=runtime.tool_call_id
+-            )
++            if verify_aid is not None:
++                aid = await self._scheduler.spawn(
++                    parent_aid,
++                    role,
++                    task,
++                    context,
++                    tool_call_id=runtime.tool_call_id,
++                    verify_aid=verify_aid,
++                )
++            else:
++                aid = await self._scheduler.spawn(
++                    parent_aid, role, task, context, tool_call_id=runtime.tool_call_id
++                )
+         except DuplicateSpawnError as exc:
+             return (
+                 f"Not spawned: this task is already being handled by agent "
+diff --git a/opencollab/application/_scheduler_team.py b/opencollab/application/_scheduler_team.py
+index 48de8bf..ee9b2fd 100644
+--- a/opencollab/application/_scheduler_team.py
++++ b/opencollab/application/_scheduler_team.py
+@@ -21,6 +21,12 @@ from opencollab.application.ports import (
+     RecoverableChangesPort,
+ )
+ from opencollab.application.scheduler_types import TeamPrebuiltError
++from opencollab.domain.delivery_gate import (
++    DeliveryReceipt,
++    VerificationAttestation,
++    build_delivery_receipt,
++    parse_verifier_verdict,
++)
+ from opencollab.domain.events import SchedulerEvent
+ from opencollab.domain.identity import role_collision_key
+ from opencollab.domain.scheduler import SessionControlBlock
+@@ -565,12 +571,75 @@ class SchedulerTeamMixin:
+                 parent_env is not None
+                 and getattr(parent_env, "workspace", None) == getattr(env, "workspace", None)
+             )
++            effective_diff = "" if shared else (getattr(env, "delivery_diff", None) or diff)
++            changed_files = tuple(path for path, _op in _parse_worktree_diff(diff))
+             self._completed_coder_diffs[aid] = _CompletedCoderChanges(
+                 self._turn_started_at.get(0), scb.state.step_count, "" if shared else diff,
+                 None if shared else getattr(env, "delivery_diff", None),
+                 () if shared else getattr(env, "delivery_paths", ()),
+             )
+-            result += f"\n\n[Completed coder aid={aid}; adopt_agent can apply these changes]"
++            receipt = build_delivery_receipt(
++                coder_aid=aid,
++                step_count=scb.state.step_count,
++                patch=effective_diff,
++                changed_files=changed_files,
++                policy=self._delivery_gate,
++            )
++            self._delivery_receipts[aid] = receipt
++            if self._delivery_gate.enabled:
++                self._trace_delivery_gate_event("delivery_receipt", receipt.to_payload())
++
++            if not shared and not receipt.non_empty:
++                result += (
++                    f"\n\n[Completed coder aid={aid}; WARNING: no worktree changes were captured "
++                    "(0-byte diff) — verify the coder edited files inside its own workspace (pwd) "
++                    "rather than another directory before adopting]"
++                )
++            elif self._delivery_gate.enabled and receipt.protected_violations:
++                result += (
++                    f"\n\n[Completed coder aid={aid}; DELIVERY GATE REJECTED: modified protected "
++                    f"path(s) {list(receipt.protected_violations)} (sha={receipt.diff_sha256[:12]}). "
++                    "Spawn a fresh coder that leaves protected files untouched.]"
++                )
++            elif not shared and self._delivery_gate.requires_verifier:
++                result += (
++                    f"\n\n[Completed coder aid={aid}; receipt sha={receipt.diff_sha256[:12]} "
++                    f"files={list(receipt.changed_files)}. DELIVERY GATE ACTIVE: spawn "
++                    f"`{self._delivery_gate.verifier_role}` with verify_aid={aid} to verify this "
++                    "isolated candidate BEFORE calling adopt_agent.]"
++                )
++            else:
++                result += f"\n\n[Completed coder aid={aid}; adopt_agent can apply these changes]"
++        if (
++            not partial
++            and aid is not None
++            and scb is not None
++            and scb.state.phase is SessionPhase.DONE
++            and aid in self._verifier_targets
++        ):
++            target_coder_aid, target_sha = self._verifier_targets[aid]
++            verdict = parse_verifier_verdict(result)
++            attestation = VerificationAttestation(
++                coder_aid=target_coder_aid,
++                verifier_aid=aid,
++                verifier_role=scb.agent.name,
++                diff_sha256=target_sha,
++                verdict=verdict,
++                passed=(verdict == "PASS"),
++            )
++            self._verification_attestations[(target_coder_aid, target_sha)] = attestation
++            self._trace_delivery_gate_event("delivery_gate_verdict", attestation.to_payload())
++            if attestation.passed:
++                result += (
++                    f"\n\n[DELIVERY GATE VERIFIED PASS for coder aid={target_coder_aid} "
++                    f"sha={target_sha[:12]}; you may now call adopt_agent(aid={target_coder_aid}).]"
++                )
++            else:
++                result += (
++                    f"\n\n[DELIVERY GATE VERIFICATION {verdict} for coder aid={target_coder_aid} "
++                    f"sha={target_sha[:12]}; adopt_agent remains blocked and the delivery workspace "
++                    "is untouched. Spawn a fresh coder with these findings.]"
++                )
+         if aid is not None:
+             await self._trace_worktree_changes(aid, role, env, diff=diff)
+         if not diff:
+@@ -589,6 +658,68 @@ class SchedulerTeamMixin:
+             )
+         return result + f"\n\n[Changes made in worktree]\n```diff\n{diff}\n```" + recovery
+ 
++    def _trace_delivery_gate_event(self, step_type: str, payload: dict[str, Any]) -> None:
++        tracer = self._tracer
++        if tracer is None:
++            return
++        try:
++            tracer.log_step(step_type=step_type, payload=payload)
++        except Exception as exc:
++            logger.error("%s trace failed: %s", step_type, exc)
++
++    def _latest_unadopted_valid_coder_aid(self) -> int | None:
++        current_turn = self._turn_started_at.get(0)
++        for coder_aid in reversed(list(self._completed_coder_diffs)):
++            captured = self._completed_coder_diffs[coder_aid]
++            if captured.parent_turn != current_turn:
++                continue
++            if self._adopted_coders.get(coder_aid) == captured:
++                continue
++            receipt = self._delivery_receipts.get(coder_aid)
++            if receipt is not None and receipt.structurally_valid:
++                return coder_aid
++        return None
++
++    def _check_delivery_gate_for_adoption(self, aid: int) -> str | None:
++        receipt = self._delivery_receipts.get(aid)
++        if receipt is None or not receipt.non_empty:
++            return (
++                f"Delivery gate blocked adopt_agent(aid={aid}): coder produced no worktree "
++                "changes (0-byte diff). Spawn a fresh coder and ensure it edits files inside pwd."
++            )
++        if receipt.protected_violations:
++            return (
++                f"Delivery gate blocked adopt_agent(aid={aid}): coder modified protected "
++                f"path(s) {list(receipt.protected_violations)} (sha={receipt.diff_sha256[:12]}). "
++                "Spawn a fresh coder that leaves protected files unmodified."
++            )
++        if self._delivery_gate.requires_verifier:
++            attestation = self._verification_attestations.get((aid, receipt.diff_sha256))
++            if attestation is None:
++                return (
++                    f"Delivery gate blocked adopt_agent(aid={aid}): candidate sha={receipt.diff_sha256[:12]} "
++                    f"has not been verified yet. Spawn `{self._delivery_gate.verifier_role}` with "
++                    f"verify_aid={aid} to test the isolated candidate before adopting."
++                )
++            if not attestation.passed:
++                return (
++                    f"Delivery gate blocked adopt_agent(aid={aid}): verifier aid={attestation.verifier_aid} "
++                    f"returned {attestation.verdict} for sha={receipt.diff_sha256[:12]}. "
++                    "Fix the defect with a fresh coder and re-verify before adopting."
++                )
++        return None
++
++    def delivery_receipt(self, aid: int) -> DeliveryReceipt | None:
++        """Return the latest structural DeliveryReceipt captured for coder ``aid``."""
++        return self._delivery_receipts.get(aid)
++
++    def verification_attestation(self, aid: int) -> VerificationAttestation | None:
++        """Return the latest VerificationAttestation bound to coder ``aid``'s current receipt."""
++        receipt = self._delivery_receipts.get(aid)
++        if receipt is None:
++            return None
++        return self._verification_attestations.get((aid, receipt.diff_sha256))
++
+     def _can_adopt_agent(self, aid: int) -> bool:
+         scb = self.table.get(aid)
+         return scb is not None and any(
+@@ -616,7 +747,25 @@ class SchedulerTeamMixin:
+                 await self._release_adopted_retention(aid, captured.patch, captured.delivery_diff)
+                 return f"Coder aid={aid} was already adopted."
+ 
++            child_env_pre = getattr(self._sessions.get(aid), "env", None)
++            parent_env_pre = getattr(self._sessions.get(from_aid), "env", None)
++            is_shared_pre = (
++                child_env_pre is not None
++                and getattr(child_env_pre, "workspace", None) == getattr(parent_env_pre, "workspace", None)
++            )
++            if self._delivery_gate.enabled and not is_shared_pre:
++                gate_block = self._check_delivery_gate_for_adoption(aid)
++                if gate_block is not None:
++                    self._trace_delivery_gate_event(
++                        "delivery_gate_blocked",
++                        {"coder_aid": aid, "reason": gate_block},
++                    )
++                    raise PermissionError(gate_block)
++
++            applied_nonempty = False
++
+             async def apply_completed_changes() -> None:
++                nonlocal applied_nonempty
+                 physical = captured.delivery_diff is not None
+                 patch = captured.delivery_diff if physical else captured.patch
+                 physical_paths = captured.delivery_paths
+@@ -637,6 +786,7 @@ class SchedulerTeamMixin:
+                             else:
+                                 patch = await env.diff_captured(adopted.patch, captured.patch)
+                     if patch.strip():
++                        applied_nonempty = True
+                         if physical:
+                             await self._worktree_pool.adopt_captured(patch, physical_paths)
+                         else:
+@@ -655,6 +805,24 @@ class SchedulerTeamMixin:
+                 and getattr(child_env, "workspace", None) == getattr(parent_env, "workspace", None)
+             ):
+                 return f"Coder aid={aid} changes are already present in the shared delivery workspace."
++            if adopted is None and not applied_nonempty:
++                return (
++                    f"Coder aid={aid} produced no worktree changes (0-byte diff); "
++                    "nothing was applied to the delivery workspace. "
++                    "Spawn a fresh coder and verify it edits files inside its active workspace (pwd)."
++                )
++            if self._delivery_gate.requires_verifier:
++                receipt = self._delivery_receipts.get(aid)
++                sha_note = f" (verified sha={receipt.diff_sha256[:12]})" if receipt is not None else ""
++                self._trace_delivery_gate_event(
++                    "delivery_gate_adopted",
++                    {
++                        "coder_aid": aid,
++                        "diff_sha256": receipt.diff_sha256 if receipt is not None else None,
++                        "changed_files": list(receipt.changed_files) if receipt is not None else [],
++                    },
++                )
++                return f"Adopted verified coder aid={aid}{sha_note} into the delivery workspace."
+             return f"Adopted coder aid={aid}. Spawn a fresh tester to verify the delivery workspace."
+ 
+     async def _preserve_adoption_candidate(self, aid: int, patch: str) -> str:
+diff --git a/opencollab/application/ports.py b/opencollab/application/ports.py
+index c26fa56..958827a 100644
+--- a/opencollab/application/ports.py
++++ b/opencollab/application/ports.py
+@@ -360,6 +360,7 @@ class SchedulerPort(Protocol):
+         task: str,
+         context: str = "",
+         tool_call_id: str | None = None,
++        verify_aid: int | None = None,
+     ) -> int:
+         """Non-blocking spawn. Returns aid immediately.
+ 
+diff --git a/opencollab/application/scheduler.py b/opencollab/application/scheduler.py
+index fbdeaef..cb58096 100644
+--- a/opencollab/application/scheduler.py
++++ b/opencollab/application/scheduler.py
+@@ -39,6 +39,11 @@ from opencollab.application.scheduler_types import LaunchSpec as LaunchSpec
+ from opencollab.application.scheduler_types import QueuedTeammateMessage as QueuedTeammateMessage
+ from opencollab.application.scheduler_types import SchedulerStalledError as SchedulerStalledError
+ from opencollab.application.scheduler_types import SchedulerTurnError as SchedulerTurnError
++from opencollab.domain.delivery_gate import (
++    DeliveryGatePolicy,
++    DeliveryReceipt,
++    VerificationAttestation,
++)
+ from opencollab.domain.identity import role_collision_key, validate_role_identity
+ from opencollab.domain.scheduler import SessionTable
+ from opencollab.domain.team import Topology
+@@ -82,6 +87,7 @@ class Scheduler(
+         role_budgets: Mapping[str, int] | None = None,
+         entry_role: str | None = None,
+         candidate_diff_writer: Callable[[int, str, str], Awaitable[str]] | None = None,
++        delivery_gate: DeliveryGatePolicy | None = None,
+         cleanup_timeout: float = DEFAULT_SCHEDULER_CLEANUP_TIMEOUT,
+     ):
+         self.preserve_entry_changes = False
+@@ -196,6 +202,14 @@ class Scheduler(
+         self._adopted_coders: dict[int, _CompletedCoderChanges] = {}
+         self._adoption_lock = asyncio.Lock()
+         self._candidate_diff_writer = candidate_diff_writer
++        self._delivery_gate: DeliveryGatePolicy = delivery_gate or DeliveryGatePolicy()
++        # Verified Delivery Gate runtime state:
++        # - coder aid -> latest immutable DeliveryReceipt
++        # - verifier aid -> (target coder aid, target diff_sha256)
++        # - (coder aid, diff_sha256) -> latest VerificationAttestation
++        self._delivery_receipts: dict[int, DeliveryReceipt] = {}
++        self._verifier_targets: dict[int, tuple[int, str]] = {}
++        self._verification_attestations: dict[tuple[int, str], VerificationAttestation] = {}
+         # Single-flight spawn dedup: delegated-work identity -> the handling aid,
+         # plus the reverse map for release. A (parent, role, task, context) is
+         # reserved at spawn and freed when the child reaches a terminal phase.
+diff --git a/opencollab/application/scheduler_lifecycle.py b/opencollab/application/scheduler_lifecycle.py
+index bb3590c..60f34a4 100644
+--- a/opencollab/application/scheduler_lifecycle.py
++++ b/opencollab/application/scheduler_lifecycle.py
+@@ -96,6 +96,7 @@ class LifecycleMixin:
+         tool_call_id: str | None = None,
+         *,
+         review_source_aid: int | None = None,
++        verify_aid: int | None = None,
+     ) -> int:
+         """Non-blocking spawn. Creates SCB, builds session, starts task. Returns aid.
+ 
+@@ -122,6 +123,9 @@ class LifecycleMixin:
+         self._refuse_spawn_when_prebuilt(parent_aid, role, task, context)
+         self._check_topology(parent_aid, role, verb="spawn")
+         review_source = None
++        verified_target: tuple[int, str] | None = None
++        if review_source_aid is not None and verify_aid is not None:
++            raise ValueError("cannot pass both review_source_aid and verify_aid")
+         if review_source_aid is not None:
+             if isinstance(review_source_aid, bool) or not isinstance(review_source_aid, int):
+                 raise ValueError("review source must be this parent's completed coder")
+@@ -135,6 +139,47 @@ class LifecycleMixin:
+             ):
+                 raise ValueError("review source must be this parent's completed coder")
+             review_source = getattr(self._sessions.get(review_source_aid), "env", None)
++        if verify_aid is not None:
++            if isinstance(verify_aid, bool) or not isinstance(verify_aid, int):
++                raise ValueError("verify_aid must be this parent's completed coder aid")
++            expected_verifier = role_collision_key(self._delivery_gate.verifier_role)
++            source = self.table.get(verify_aid)
++            receipt = self._delivery_receipts.get(verify_aid)
++            if (
++                role_collision_key(role) != expected_verifier
++                or source is None
++                or source.parent_aid != parent_aid
++                or role_collision_key(source.agent.name) != "coder"
++                or source.state.phase is not SessionPhase.DONE
++                or receipt is None
++            ):
++                raise ValueError(
++                    f"verify_aid requires a completed direct coder and verifier role "
++                    f"{self._delivery_gate.verifier_role!r}"
++                )
++            if not receipt.structurally_valid:
++                reason = (
++                    f"protected paths modified: {list(receipt.protected_violations)}"
++                    if receipt.protected_violations
++                    else "0-byte diff (no worktree changes captured)"
++                )
++                raise ValueError(
++                    f"Cannot verify coder aid={verify_aid}: delivery receipt rejected ({reason})."
++                )
++            review_source = getattr(self._sessions.get(verify_aid), "env", None)
++            verified_target = (verify_aid, receipt.diff_sha256)
++        elif (
++            self._delivery_gate.requires_verifier
++            and parent_aid == 0
++            and role_collision_key(role) == role_collision_key(self._delivery_gate.verifier_role)
++        ):
++            # Auto-bind verifier to the latest structurally valid, unadopted coder candidate
++            # when the model omits verify_aid explicitly.
++            latest_aid = self._latest_unadopted_valid_coder_aid()
++            if latest_aid is not None:
++                receipt = self._delivery_receipts[latest_aid]
++                review_source = getattr(self._sessions.get(latest_aid), "env", None)
++                verified_target = (latest_aid, receipt.diff_sha256)
+         aid = self.table.allocate_aid()
+         startup_task = asyncio.current_task()
+         if startup_task is not None:
+@@ -205,6 +250,8 @@ class LifecycleMixin:
+             )
+             self.table.add(scb)
+             self._sessions[aid] = session
++            if verified_target is not None:
++                self._verifier_targets[aid] = verified_target
+             if tool_call_id is not None:
+                 self._spawn_origin[aid] = (parent_aid, tool_call_id)
+                 self._startup_origin.pop(aid, None)
+diff --git a/opencollab/bootstrap/scheduler_factory.py b/opencollab/bootstrap/scheduler_factory.py
+index 9d1e814..ab2bce7 100644
+--- a/opencollab/bootstrap/scheduler_factory.py
++++ b/opencollab/bootstrap/scheduler_factory.py
+@@ -267,6 +267,7 @@ def build_scheduler(
+             serialize_turns=serialize_turns,
+             delivery_tree_probe=delivery_tree_probe,
+             candidate_diff_writer=write_candidate_diff,
++            delivery_gate=team_cfg.delivery_gate,
+         )
+ 
+         # Attach hooks after the scheduler exists so the runner can hold its handle
+diff --git a/opencollab/bootstrap/team_config.py b/opencollab/bootstrap/team_config.py
+index ef0a339..91fa1b2 100644
+--- a/opencollab/bootstrap/team_config.py
++++ b/opencollab/bootstrap/team_config.py
+@@ -38,6 +38,7 @@ from opencollab.bootstrap.tool_registry import (
+     WORKFLOW_TOOL_NAMES,
+     validate_tool_limits,
+ )
++from opencollab.domain.delivery_gate import DeliveryGateMode, DeliveryGatePolicy
+ from opencollab.domain.hooks import (
+     EXECUTABLE_HOOK_ACTION_TYPES,
+     HOOK_ACTION_TYPES,
+@@ -283,6 +284,21 @@ class _HookActionFileModel(BaseModel):
+             raise ValueError("hook timeout must not be a boolean")
+         return value
+ 
++class _DeliveryGateFileModel(BaseModel):
++    """Optional verified delivery gate configuration for Team adoption."""
++
++    model_config = ConfigDict(extra="forbid")
++
++    mode: DeliveryGateMode = "off"
++    verifier_role: str = "tester"
++    protected_paths: list[str] = Field(default_factory=list)
++
++    @field_validator("verifier_role")
++    @classmethod
++    def _validate_verifier_role(cls, value: str) -> str:
++        return validate_role_identity(value)
++
++
+ class _TeamFileModel(BaseModel):
+     """Top-level team file schema."""
+ 
+@@ -309,6 +325,7 @@ class _TeamFileModel(BaseModel):
+     # Every role's token allowance unless the role states its own. Declaring
+     # any allowance makes them independent: see ``TeamConfig.role_budgets``.
+     budget: _BudgetFileModel | None = None
++    delivery_gate: _DeliveryGateFileModel | None = None
+ 
+     @field_validator("tool_limits", mode="before")
+     @classmethod
+@@ -336,6 +353,7 @@ class TeamConfig:
+     tool_limits: dict[str, dict[str, int]] = field(default_factory=dict)
+     context: ContextPolicy = field(default_factory=ContextPolicy)
+     isolation: str | None = None
++    delivery_gate: DeliveryGatePolicy = field(default_factory=DeliveryGatePolicy)
+ 
+     def __post_init__(self) -> None:
+         object.__setattr__(self, "isolation", isolation_name(self.isolation))
+@@ -632,6 +650,15 @@ def _build_team_config(data: Any, base_dir: Path) -> TeamConfig:
+         tool_limits={name: dict(kwargs) for name, kwargs in model.tool_limits.items()},
+         context=resolve_context_policy(model.context),
+         isolation=model.isolation,
++        delivery_gate=(
++            DeliveryGatePolicy(
++                mode=model.delivery_gate.mode,
++                verifier_role=model.delivery_gate.verifier_role,
++                protected_paths=tuple(model.delivery_gate.protected_paths),
++            )
++            if model.delivery_gate is not None
++            else DeliveryGatePolicy()
++        ),
+     )
+ 
+ def resolve_team_file(workspace: str | None = None) -> Path | None:
+diff --git a/opencollab/domain/delivery_gate.py b/opencollab/domain/delivery_gate.py
+new file mode 100644
+index 0000000..52df261
+--- /dev/null
++++ b/opencollab/domain/delivery_gate.py
+@@ -0,0 +1,168 @@
++"""Verified Delivery Gate domain model for Team adoption governance.
++
++Turns implicit trust-on-self-report handoffs into a verifiable runtime protocol:
++- Every completed Coder yields a structural ``DeliveryReceipt`` (diff SHA-256,
++  touched files, protected-path violations, non-empty status).
++- ``mode="off"`` preserves legacy OpenCollab behavior.
++- ``mode="receipt"`` enforces non-empty diffs and blocks modifications to
++  declared ``protected_paths`` (e.g. public tests) before adoption.
++- ``mode="verified"`` additionally requires an independent verifier role
++  (default ``tester``) to evaluate the Coder's isolated candidate snapshot and
++  return an explicit ``PASS`` verdict bound to that exact ``diff_sha256`` before
++  ``adopt_agent`` may mutate the delivery workspace.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import posixpath
++from dataclasses import dataclass
++from fnmatch import fnmatch
++from typing import Literal
++
++DeliveryGateMode = Literal["off", "receipt", "verified"]
++VALID_DELIVERY_GATE_MODES: frozenset[str] = frozenset({"off", "receipt", "verified"})
++
++
++@dataclass(frozen=True)
++class DeliveryGatePolicy:
++    """Team-level policy governing how Coder candidates are verified before adoption."""
++
++    mode: DeliveryGateMode = "off"
++    verifier_role: str = "tester"
++    protected_paths: tuple[str, ...] = ()
++
++    def __post_init__(self) -> None:
++        if self.mode not in VALID_DELIVERY_GATE_MODES:
++            raise ValueError(
++                f"delivery_gate.mode must be one of {sorted(VALID_DELIVERY_GATE_MODES)}, got {self.mode!r}"
++            )
++        if not isinstance(self.verifier_role, str) or not self.verifier_role.strip():
++            raise ValueError("delivery_gate.verifier_role must be a non-empty role name")
++        cleaned = tuple(p.strip() for p in self.protected_paths if str(p).strip())
++        object.__setattr__(self, "protected_paths", cleaned)
++
++    @property
++    def enabled(self) -> bool:
++        return self.mode != "off"
++
++    @property
++    def requires_verifier(self) -> bool:
++        return self.mode == "verified"
++
++    def find_protected_violations(self, changed_files: tuple[str, ...]) -> tuple[str, ...]:
++        """Return changed paths matching any protected glob pattern."""
++        if not self.protected_paths or not changed_files:
++            return ()
++        violations: list[str] = []
++        for raw_path in changed_files:
++            norm = posixpath.normpath(raw_path).lstrip("./")
++            base = posixpath.basename(norm)
++            for pattern in self.protected_paths:
++                if fnmatch(norm, pattern) or fnmatch(base, pattern):
++                    violations.append(norm)
++                    break
++        return tuple(dict.fromkeys(violations))
++
++
++@dataclass(frozen=True)
++class DeliveryReceipt:
++    """Immutable structural receipt captured when a direct Coder completes."""
++
++    coder_aid: int
++    step_count: int
++    diff_sha256: str
++    diff_chars: int
++    changed_files: tuple[str, ...]
++    protected_violations: tuple[str, ...]
++    non_empty: bool
++
++    @property
++    def structurally_valid(self) -> bool:
++        return self.non_empty and not self.protected_violations
++
++    def to_payload(self) -> dict[str, object]:
++        return {
++            "coder_aid": self.coder_aid,
++            "step_count": self.step_count,
++            "diff_sha256": self.diff_sha256,
++            "diff_chars": self.diff_chars,
++            "changed_files": list(self.changed_files),
++            "protected_violations": list(self.protected_violations),
++            "non_empty": self.non_empty,
++            "structurally_valid": self.structurally_valid,
++        }
++
++
++@dataclass(frozen=True)
++class VerificationAttestation:
++    """Independent verifier verdict bound to a specific (coder_aid, diff_sha256)."""
++
++    coder_aid: int
++    verifier_aid: int
++    verifier_role: str
++    diff_sha256: str
++    verdict: Literal["PASS", "FAIL", "UNKNOWN"]
++    passed: bool
++
++    def to_payload(self) -> dict[str, object]:
++        return {
++            "coder_aid": self.coder_aid,
++            "verifier_aid": self.verifier_aid,
++            "verifier_role": self.verifier_role,
++            "diff_sha256": self.diff_sha256,
++            "verdict": self.verdict,
++            "passed": self.passed,
++        }
++
++
++def build_delivery_receipt(
++    *,
++    coder_aid: int,
++    step_count: int,
++    patch: str,
++    changed_files: tuple[str, ...],
++    policy: DeliveryGatePolicy,
++) -> DeliveryReceipt:
++    """Build a deterministic SHA-256 receipt from a Coder's captured diff."""
++    normalized_patch = patch or ""
++    non_empty = bool(normalized_patch.strip())
++    diff_sha256 = hashlib.sha256(normalized_patch.encode("utf-8")).hexdigest()
++    violations = policy.find_protected_violations(changed_files)
++    return DeliveryReceipt(
++        coder_aid=coder_aid,
++        step_count=step_count,
++        diff_sha256=diff_sha256,
++        diff_chars=len(normalized_patch),
++        changed_files=tuple(changed_files),
++        protected_violations=violations,
++        non_empty=non_empty,
++    )
++
++
++def parse_verifier_verdict(report: str) -> Literal["PASS", "FAIL", "UNKNOWN"]:
++    """Extract strict PASS/FAIL verdict from the first non-empty line of a verifier report."""
++    for raw_line in (report or "").splitlines():
++        line = raw_line.strip()
++        if not line:
++            continue
++        upper = line.upper()
++        # Accept exact "PASS" / "FAIL" or leading token like "PASS:" / "PASS - ..." / "**PASS**"
++        cleaned = upper.lstrip("*#`> ").strip()
++        if cleaned == "PASS" or cleaned.startswith(("PASS ", "PASS:", "PASS-", "PASS—", "PASS.", "PASS*")):
++            return "PASS"
++        if cleaned == "FAIL" or cleaned.startswith(("FAIL ", "FAIL:", "FAIL-", "FAIL—", "FAIL.", "FAIL*")):
++            return "FAIL"
++        return "UNKNOWN"
++    return "UNKNOWN"
++
++
++__all__ = [
++    "DeliveryGateMode",
++    "DeliveryGatePolicy",
++    "DeliveryReceipt",
++    "VALID_DELIVERY_GATE_MODES",
++    "VerificationAttestation",
++    "build_delivery_receipt",
++    "parse_verifier_verdict",
++]
+diff --git a/tests/runtime/test_docker_isolation.py b/tests/runtime/test_docker_isolation.py
+index 823fc25..4a08653 100644
+--- a/tests/runtime/test_docker_isolation.py
++++ b/tests/runtime/test_docker_isolation.py
+@@ -541,3 +541,20 @@ async def test_unproven_docker_cancellation_retains_unexported_candidate(tmp_pat
+         await pool.release()
+     assert (source / "answer.py").read_text() == "answer = 1\n"
+     assert subprocess.run(["docker", "inspect", container_id], capture_output=True).returncode != 0
++
++
++async def test_docker_isolation_backing_repo_does_not_leave_decoy_slash_workspace(tmp_path: Path) -> None:
++    image = os.environ.get("OPENCOLLAB_DOCKER_TEST_IMAGE")
++    if not image:
++        pytest.skip("OPENCOLLAB_DOCKER_TEST_IMAGE selects a local image with bash and git")
++    source = tmp_path / "source"
++    _repository(source)
++    pool = DockerIsolationPool(str(source), scope="session", options=DockerOptions(image=image))
++    try:
++        env = await pool.acquire("coder")
++        probe = await env.exec_cmd("test -e /workspace/answer.py && echo DECOY || echo ABSENT")
++        assert probe.returncode == 0
++        assert probe.stdout.strip() == "ABSENT"
++        assert await env.read_file("answer.py") == "answer = 1\n"
++    finally:
++        await pool.release()
+diff --git a/tests/workflows/test_delivery_gate.py b/tests/workflows/test_delivery_gate.py
+new file mode 100644
+index 0000000..40dac94
+--- /dev/null
++++ b/tests/workflows/test_delivery_gate.py
+@@ -0,0 +1,266 @@
++"""Tests for Verified Delivery Gate (structural receipts, protected paths, and pre-adoption verification)."""
++
++from __future__ import annotations
++
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++from opencollab.adapters.tools.spawn import SpawnAgentTool
++from opencollab.application.scheduler import Scheduler
++from opencollab.application.tool_execution import DeferredCall, ToolRuntime
++from opencollab.bootstrap.team_config import load_team_config
++from opencollab.domain.delivery_gate import (
++    DeliveryGatePolicy,
++    parse_verifier_verdict,
++)
++from opencollab.domain.scheduler import SessionControlBlock
++from opencollab.domain.session import SessionPhase, SessionState
++
++
++class _FakeEnv:
++    def __init__(self, workspace: str, diff: str = "") -> None:
++        self.workspace = workspace
++        self.diff = diff
++
++    async def get_diff(self) -> str:
++        return self.diff
++
++
++class _RecordingTracer:
++    def __init__(self) -> None:
++        self.events: list[tuple[str, dict]] = []
++
++    def log_step(self, *, step_type: str, payload: dict) -> None:
++        self.events.append((step_type, payload))
++
++
++def _make_scheduler(policy: DeliveryGatePolicy):
++    applied: list[str] = []
++    acquired: list[tuple[str, object]] = []
++    tracer = _RecordingTracer()
++
++    async def adopt(patch: str) -> None:
++        applied.append(patch)
++
++    async def acquire(role: str, *, source=None):
++        acquired.append((role, source))
++        return _FakeEnv(f"/isolated-{role}-{len(acquired)}")
++
++    async def persist(_aid: int, _role: str, _patch: str) -> str:
++        return "/tmp/candidate.patch"
++
++    class _SessionFactory:
++        def build_spawn_session(self, *, role, env, budget, aid, scheduler, task, context):
++            state = SessionState(messages=[])
++            state.set_phase(SessionPhase.IDLE)
++            agent = SimpleNamespace(name=role, tools=[])
++            return SimpleNamespace(env=env, agent=agent, state=state, used_tokens=0)
++
++    scheduler = Scheduler(
++        session_factory=_SessionFactory(),
++        worktree_pool=SimpleNamespace(adopt=adopt, acquire=acquire),
++        event_sink=SimpleNamespace(emit=lambda _e: _noop()),
++        tracer=tracer,
++        candidate_diff_writer=persist,
++        delivery_gate=policy,
++    )
++    analyst_state = SessionState(messages=[])
++    analyst_state.set_phase(SessionPhase.EXECUTING_TOOLS)
++    analyst_agent = SimpleNamespace(name="analyst", tools=[SimpleNamespace(name="adopt_agent")])
++    aid0 = scheduler.table.allocate_aid()
++    assert aid0 == 0
++    scheduler.table.add(SessionControlBlock(aid0, None, analyst_agent, analyst_state))
++    scheduler._sessions[0] = SimpleNamespace(env=_FakeEnv("/delivery"))
++    scheduler._turn_started_at[0] = 10.0
++
++    aid1 = scheduler.table.allocate_aid()
++    assert aid1 == 1
++    coder_state = SessionState(messages=[])
++    coder_state.set_phase(SessionPhase.DONE)
++    coder_agent = SimpleNamespace(name="coder", tools=[])
++    scheduler.table.add(SessionControlBlock(aid1, 0, coder_agent, coder_state))
++    return scheduler, applied, acquired, tracer
++
++
++async def _noop():
++    return None
++
++
++def _sample_diff(path: str = "solution.py", body: str = "+return 42") -> str:
++    return (
++        f"diff --git a/{path} b/{path}\n"
++        f"--- a/{path}\n"
++        f"+++ b/{path}\n"
++        f"@@ -1 +1 @@\n"
++        f"-return 0\n"
++        f"{body}\n"
++    )
++
++
++def test_parse_verifier_verdict_handles_strict_and_formatted_lines() -> None:
++    assert parse_verifier_verdict("PASS\nAll tests green.") == "PASS"
++    assert parse_verifier_verdict("\n**PASS**: verified edge cases") == "PASS"
++    assert parse_verifier_verdict("FAIL - test_empty failed") == "FAIL"
++    assert parse_verifier_verdict("Looks good to me!") == "UNKNOWN"
++
++
++def test_team_config_loads_delivery_gate_section(tmp_path: Path) -> None:
++    yaml_path = tmp_path / "team.yaml"
++    yaml_path.write_text(
++        """
++entry: analyst
++delivery_gate:
++  mode: verified
++  verifier_role: tester
++  protected_paths:
++    - "test_*_public.py"
++roles:
++  analyst:
++    tools: [spawn_agent, adopt_agent]
++    prompt: "plan"
++  coder:
++    tools: [file_read, bash]
++    prompt: "code"
++  tester:
++    tools: [file_read, bash]
++    prompt: "test"
++topology:
++  analyst: [coder, tester]
++  coder: []
++  tester: []
++""".strip(),
++        encoding="utf-8",
++    )
++    cfg = load_team_config(path=yaml_path)
++    assert cfg.delivery_gate.mode == "verified"
++    assert cfg.delivery_gate.verifier_role == "tester"
++    assert cfg.delivery_gate.protected_paths == ("test_*_public.py",)
++
++
++async def test_delivery_gate_blocks_empty_diff_and_protected_path_tampering() -> None:
++    policy = DeliveryGatePolicy(mode="receipt", protected_paths=("test_*_public.py",))
++    scheduler, applied, _acquired, tracer = _make_scheduler(policy)
++
++    # Case 1: Empty 0-byte diff (e.g., coder edited decoy /workspace)
++    empty_env = _FakeEnv("/isolated-coder", "")
++    scheduler._sessions[1] = SimpleNamespace(env=empty_env)
++    notice = await scheduler._append_worktree_diff(empty_env, "All tests passed!", aid=1, role="coder")
++    assert "no worktree changes were captured" in notice
++    receipt = scheduler.delivery_receipt(1)
++    assert receipt is not None and not receipt.structurally_valid and not receipt.non_empty
++    with pytest.raises(PermissionError, match="0-byte diff"):
++        await scheduler.adopt_agent(0, 1)
++    assert applied == []
++
++    # Case 2: Coder tampered with protected public test file
++    tamper_diff = _sample_diff("solution.py") + _sample_diff("test_solution_public.py", "+assert True")
++    tamper_env = _FakeEnv("/isolated-coder", tamper_diff)
++    scheduler._sessions[1] = SimpleNamespace(env=tamper_env)
++    scheduler.table.get(1).state.set_step_count(2)
++    notice2 = await scheduler._append_worktree_diff(tamper_env, "Fixed!", aid=1, role="coder")
++    assert "DELIVERY GATE REJECTED" in notice2
++    assert "test_solution_public.py" in notice2
++    receipt2 = scheduler.delivery_receipt(1)
++    assert receipt2 is not None and receipt2.protected_violations == ("test_solution_public.py",)
++    with pytest.raises(PermissionError, match="protected path"):
++        await scheduler.adopt_agent(0, 1)
++    assert applied == []
++    event_types = [t for t, _p in tracer.events]
++    assert "delivery_receipt" in event_types and "delivery_gate_blocked" in event_types
++
++
++async def test_verified_mode_requires_isolated_tester_pass_and_invalidates_on_revision() -> None:
++    policy = DeliveryGatePolicy(mode="verified", verifier_role="tester", protected_paths=("test_*_public.py",))
++    scheduler, applied, acquired, tracer = _make_scheduler(policy)
++
++    coder_env = _FakeEnv("/isolated-coder-1", _sample_diff("solution.py", "+return 41"))
++    scheduler._sessions[1] = SimpleNamespace(env=coder_env)
++    notice = await scheduler._append_worktree_diff(coder_env, "Implemented v1", aid=1, role="coder")
++    assert "DELIVERY GATE ACTIVE" in notice
++    assert "verify_aid=1" in notice
++    receipt_v1 = scheduler.delivery_receipt(1)
++    assert receipt_v1 is not None and receipt_v1.structurally_valid
++
++    # Step 1: Unverified adopt_agent is blocked by runtime gate
++    with pytest.raises(PermissionError, match="has not been verified yet"):
++        await scheduler.adopt_agent(0, 1)
++    assert applied == []
++
++    # Step 2: Spawn verifier with verify_aid=1 -> inherits coder_env as isolated source!
++    scheduler._start_agent_task = lambda _aid, _session: None
++    spawn_tool = SpawnAgentTool(scheduler)
++    deferred = await spawn_tool.execute_with_runtime(
++        {"role": "tester", "task": "Verify candidate", "verify_aid": 1},
++        ToolRuntime(None, None, None, aid=0, tool_call_id="tc-1"),
++    )
++    assert isinstance(deferred, DeferredCall)
++    verifier_aid_1 = deferred.ref
++    assert acquired[-1] == ("tester", coder_env)
++
++    # Verifier returns FAIL -> adopt_agent stays blocked, delivery workspace untouched!
++    scheduler.table.get(verifier_aid_1).state.set_phase(SessionPhase.DONE)
++    v1_out = await scheduler._append_worktree_diff(
++        scheduler._sessions[verifier_aid_1].env,
++        "FAIL\nExpected 42, got 41.",
++        aid=verifier_aid_1,
++        role="tester",
++    )
++    assert "DELIVERY GATE VERIFICATION FAIL" in v1_out
++    with pytest.raises(PermissionError, match="returned FAIL"):
++        await scheduler.adopt_agent(0, 1)
++    assert applied == []
++
++    # Step 3: Coder updates implementation to v2 -> sha changes, need fresh verification
++    coder_env.diff = _sample_diff("solution.py", "+return 42")
++    scheduler.table.get(1).state.set_step_count(2)
++    await scheduler._append_worktree_diff(coder_env, "Implemented v2", aid=1, role="coder")
++    receipt_v2 = scheduler.delivery_receipt(1)
++    assert receipt_v2 is not None and receipt_v2.diff_sha256 != receipt_v1.diff_sha256
++
++    # Spawn verifier WITHOUT explicit verify_aid -> auto-binds to latest unadopted valid coder!
++    deferred2 = await spawn_tool.execute_with_runtime(
++        {"role": "tester", "task": "Re-verify candidate"},
++        ToolRuntime(None, None, None, aid=0, tool_call_id="tc-2"),
++    )
++    assert isinstance(deferred2, DeferredCall)
++    verifier_aid_2 = deferred2.ref
++    assert acquired[-1] == ("tester", coder_env)
++
++    scheduler.table.get(verifier_aid_2).state.set_phase(SessionPhase.DONE)
++    v2_out = await scheduler._append_worktree_diff(
++        scheduler._sessions[verifier_aid_2].env,
++        "PASS\nAll tests pass.",
++        aid=verifier_aid_2,
++        role="tester",
++    )
++    assert "DELIVERY GATE VERIFIED PASS" in v2_out
++
++    # Step 4: If coder mutates AGAIN after PASS, the old PASS attestation is invalidated!
++    coder_env.diff = _sample_diff("solution.py", "+return 99")
++    scheduler.table.get(1).state.set_step_count(3)
++    await scheduler._append_worktree_diff(coder_env, "Sneaky v3 edit", aid=1, role="coder")
++    with pytest.raises(PermissionError, match="has not been verified yet"):
++        await scheduler.adopt_agent(0, 1)
++    assert applied == []
++
++    # Re-verify v3 -> PASS -> adopt_agent succeeds and mutates delivery workspace!
++    deferred3 = await spawn_tool.execute_with_runtime(
++        {"role": "tester", "task": "Verify v3", "verify_aid": 1},
++        ToolRuntime(None, None, None, aid=0, tool_call_id="tc-3"),
++    )
++    verifier_aid_3 = deferred3.ref
++    scheduler.table.get(verifier_aid_3).state.set_phase(SessionPhase.DONE)
++    await scheduler._append_worktree_diff(
++        scheduler._sessions[verifier_aid_3].env,
++        "PASS\nVerified v3.",
++        aid=verifier_aid_3,
++        role="tester",
++    )
++    msg = await scheduler.adopt_agent(0, 1)
++    assert "Adopted verified coder aid=1" in msg
++    assert applied == [coder_env.diff]
++    event_types = [t for t, _p in tracer.events]
++    assert "delivery_gate_verdict" in event_types
++    assert "delivery_gate_adopted" in event_types
+diff --git a/tests/workflows/test_team_agent_adoption.py b/tests/workflows/test_team_agent_adoption.py
+index a4fa310..737492d 100644
+--- a/tests/workflows/test_team_agent_adoption.py
++++ b/tests/workflows/test_team_agent_adoption.py
+@@ -185,3 +185,16 @@ async def test_completion_during_adoption_keeps_the_actually_delivered_receipt()
+     assert scheduler._completed_coder_diffs[7].patch == "third"
+     await scheduler.adopt_agent(0, 7)
+     assert applied == ["first", "first -> second", "second -> third"]
++
++
++async def test_empty_coder_diff_warns_and_does_not_claim_adoption():
++    scheduler, applied = _scheduler()
++    env = _CapturedEnvironment("")
++    scheduler._sessions[7] = SimpleNamespace(env=env)
++    text = await scheduler._append_worktree_diff(env, "done", aid=7, role="coder")
++    assert "Completed coder aid=7" in text
++    assert "no worktree changes were captured" in text
++    msg = await scheduler.adopt_agent(0, 7)
++    assert "produced no worktree changes" in msg
++    assert "Spawn a fresh tester" not in msg
++    assert applied == []

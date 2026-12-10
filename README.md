@@ -54,6 +54,20 @@ While investigating why `team_gen0` collapsed to 11.1% pass rate under `docker-s
 
 ---
 
+## Original OpenCollab Runtime Mechanism: Verified Delivery Gate
+
+Going beyond prompt evolution and single-point bug fixing, we designed and implemented **Verified Delivery Gate** (`docs/verified-delivery-gate.md`, `patches/opencollab-verified-delivery-gate.patch`) directly inside OpenCollab's runtime `Scheduler` and `team.yaml` schema to eliminate "trust-on-self-report" failures across multi-agent teams:
+
+- **Gate 1 — Structural `DeliveryReceipt` (`opencollab/domain/delivery_gate.py`)**: Computes SHA-256 diff fingerprints, file lists, and `protected_paths` tampering checks on every completed Coder (`delivery_receipt` trace event).
+- **Gate 2 — Isolated Pre-Adoption Verification (`spawn_agent(..., verify_aid=...)`)**: Spawns the verifier (`tester`) on an isolated snapshot of the Coder's candidate worktree (`source=coder_env`) *before* `adopt_agent` is allowed to touch the delivery workspace.
+- **Gate 3 — Receipt-Bound Atomic Adoption**: Binds verifier `PASS`/`FAIL` verdicts (`delivery_gate_verdict`) to `(coder_aid, diff_sha256)`. Unverified, `FAIL`-ed, empty, protected-file-tampering, or post-PASS-mutated (TOCTOU) adoptions are hard-blocked (`PermissionError` + `delivery_gate_blocked`).
+- **Verification**:
+  - Clean Architecture (`lint-imports`): **4 kept, 0 broken**; `ruff check`: **0 errors**; full pytest incl. real Docker: **65/65 passed**.
+  - Zero-API adversarial suite (`reproductions/verify_delivery_gate_adversarial.py`): legacy `mode="off"` suffered **3/4 delivery corruptions**; `mode="verified"` achieved **4/4 hard blocks, 0/4 corruptions**.
+  - Live LLM 6-task evaluation (`results/verified_gate_live.jsonl`): **100% delivery precision (2/2 mutated workspaces passed 100% hidden tests, 0 broken deliveries landed)** vs 33.3%–68.8% without the gate, including a live `delivery_gate_blocked` save when the Analyst attempted to force-adopt a `FAIL`-ed candidate on `book-store`.
+
+---
+
 ## Repository Layout
 
 ```text

@@ -259,6 +259,44 @@
       }
     }
   },
+  "verified_gate_live": {
+    "ledger": "/home/ubuntu/oc-rsi-team/results/verified_gate_live.jsonl",
+    "total_rows": 6,
+    "billing_interrupted_rows": 0,
+    "arms": {
+      "verified_gate_team": {
+        "runs": 6,
+        "reps": 1,
+        "passed": 2,
+        "pass_rate": 0.3333,
+        "rep_pass_rates": [
+          0.3333
+        ],
+        "rep_pass_mean": 0.3333,
+        "rep_pass_std": 0.0,
+        "mean_subtest_rate": 0.3333,
+        "mean_tokens": 181869.3,
+        "median_tokens": 192114.5,
+        "std_tokens": 59980.5,
+        "mean_elapsed_s": 158.28,
+        "median_elapsed_s": 136.34,
+        "decoy_workspace_runs": 0,
+        "empty_adopts": 0,
+        "total_adopts": 0,
+        "zero_handoff_runs": 3,
+        "analyst_trunc_stops": 0,
+        "analyst_budget_stops": 2,
+        "per_task_passes": {
+          "affine-cipher": "1/1",
+          "book-store": "0/1",
+          "connect": "0/1",
+          "grep": "1/1",
+          "phone-number": "0/1",
+          "scale-generator": "0/1"
+        }
+      }
+    }
+  },
   "evolution": {
     "target_only": {
       "num_candidates": 3,
