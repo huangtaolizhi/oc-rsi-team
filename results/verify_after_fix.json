@@ -1,0 +1,15 @@
+{
+  "docker_decoy_check": {
+    "tracked_workspace": "/tmp/opencollab-candidate-e58bc18069df4a9ab127530ae728bbf0",
+    "backing_workspace": "/tmp/opencollab-backing-2a036ee760d54ec184e8e13ccc6505fa",
+    "decoy_slash_workspace_solution": "ABSENT",
+    "cd_slash_workspace_write_exit": 1,
+    "tracked_workspace_write_exit": 0,
+    "captured_diff_contains_42": true
+  },
+  "empty_adopt_check": {
+    "completion_notice": "done\n\n[Completed coder aid=1; WARNING: no worktree changes were captured (0-byte diff) — verify the coder edited files inside its own workspace (pwd) rather than another directory before adopting]",
+    "adopt_response": "Coder aid=1 produced no worktree changes (0-byte diff); nothing was applied to the delivery workspace. Spawn a fresh coder and verify it edits files inside its active workspace (pwd).",
+    "applied_patches": []
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "docker_decoy_check": {
+    "tracked_workspace": "/tmp/opencollab-candidate-d510980c116d418fa71ac815448daff7",
+    "backing_workspace": "/workspace",
+    "decoy_slash_workspace_solution": "PRESENT",
+    "cd_slash_workspace_write_exit": 0,
+    "tracked_workspace_write_exit": 0,
+    "captured_diff_contains_42": true
+  },
+  "empty_adopt_check": {
+    "completion_notice": "done\n\n[Completed coder aid=1; adopt_agent can apply these changes]",
+    "adopt_response": "Adopted coder aid=1. Spawn a fresh tester to verify the delivery workspace.",
+    "applied_patches": []
+  }
+}

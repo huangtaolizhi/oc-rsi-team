@@ -1,0 +1,151 @@
+{
+  "mode": "self_ref",
+  "allow_self_edit": true,
+  "rounds_requested": 3,
+  "train_tasks": [
+    "sgf-parsing",
+    "wordy",
+    "variable-length-quantity",
+    "dominoes",
+    "rest-api",
+    "go-counting"
+  ],
+  "num_candidates": 3,
+  "best_idx": 1,
+  "val_aggregate_scores": [
+    0.3564083333333334,
+    0.6666666666666666,
+    0.5
+  ],
+  "total_metric_calls": 42,
+  "eval_history": [
+    {
+      "eval_id": 1,
+      "candidate_key": "21ad1d09f3d3f77f",
+      "cache_hits": 6,
+      "tasks": [
+        "sgf-parsing",
+        "wordy",
+        "variable-length-quantity",
+        "dominoes",
+        "rest-api",
+        "go-counting"
+      ],
+      "mean_score": 0.3564,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 728649
+    },
+    {
+      "eval_id": 2,
+      "candidate_key": "21ad1d09f3d3f77f",
+      "cache_hits": 6,
+      "tasks": [
+        "wordy",
+        "dominoes",
+        "rest-api",
+        "variable-length-quantity",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.3564,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 728649
+    },
+    {
+      "eval_id": 3,
+      "candidate_key": "d00d86866ebe3669",
+      "cache_hits": 0,
+      "tasks": [
+        "wordy",
+        "dominoes",
+        "rest-api",
+        "variable-length-quantity",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.6667,
+      "passed_tasks": 4,
+      "total_tasks": 6,
+      "total_tokens": 1153351
+    },
+    {
+      "eval_id": 4,
+      "candidate_key": "21ad1d09f3d3f77f",
+      "cache_hits": 6,
+      "tasks": [
+        "dominoes",
+        "wordy",
+        "variable-length-quantity",
+        "rest-api",
+        "sgf-parsing",
+        "go-counting"
+      ],
+      "mean_score": 0.3564,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 728649
+    },
+    {
+      "eval_id": 5,
+      "candidate_key": "a2da529be9196ab4",
+      "cache_hits": 0,
+      "tasks": [
+        "dominoes",
+        "wordy",
+        "variable-length-quantity",
+        "rest-api",
+        "sgf-parsing",
+        "go-counting"
+      ],
+      "mean_score": 0.5,
+      "passed_tasks": 3,
+      "total_tasks": 6,
+      "total_tokens": 984040
+    },
+    {
+      "eval_id": 6,
+      "candidate_key": "a2da529be9196ab4",
+      "cache_hits": 6,
+      "tasks": [
+        "dominoes",
+        "variable-length-quantity",
+        "rest-api",
+        "wordy",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.5,
+      "passed_tasks": 3,
+      "total_tasks": 6,
+      "total_tokens": 984040
+    },
+    {
+      "eval_id": 7,
+      "candidate_key": "fce682f54ca98ff9",
+      "cache_hits": 0,
+      "tasks": [
+        "dominoes",
+        "variable-length-quantity",
+        "rest-api",
+        "wordy",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.1897,
+      "passed_tasks": 1,
+      "total_tasks": 6,
+      "total_tokens": 1165957
+    }
+  ],
+  "improver_changed": true,
+  "changed_components": [
+    "analyst.md",
+    "coder.md",
+    "improver.md",
+    "team_meta.yaml",
+    "tester.md"
+  ],
+  "best_candidate_dir": "runs/evolve_self_ref/best_candidate"
+}

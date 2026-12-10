@@ -1,0 +1,120 @@
+diff --git a/opencollab/adapters/docker_isolation.py b/opencollab/adapters/docker_isolation.py
+index abb2d7a..91ba40e 100644
+--- a/opencollab/adapters/docker_isolation.py
++++ b/opencollab/adapters/docker_isolation.py
+@@ -75,7 +75,16 @@ class DockerIsolationPool:
+             enable_adoption=True, owned_save_dir=self._owned_save_dir,
+             owned_output_paths=self._owned_output_paths,
+         )
+-        owner = _DockerOwner(DockerEnvironment(options=self._options, init_process=True), [source_pool])
++        backing_workspace = f"/tmp/opencollab-backing-{uuid.uuid4().hex}"
++        owner = _DockerOwner(
++            DockerEnvironment(
++                workspace=backing_workspace,
++                exec_workdir="/",
++                options=self._options,
++                init_process=True,
++            ),
++            [source_pool],
++        )
+         self._owners.append(owner)
+         candidate = await source_pool.acquire(role, source=source)
+         workspace = await _import_snapshot(candidate, owner.container)
+diff --git a/opencollab/application/_scheduler_team.py b/opencollab/application/_scheduler_team.py
+index 48de8bf..ad84f42 100644
+--- a/opencollab/application/_scheduler_team.py
++++ b/opencollab/application/_scheduler_team.py
+@@ -570,7 +570,14 @@ class SchedulerTeamMixin:
+                 None if shared else getattr(env, "delivery_diff", None),
+                 () if shared else getattr(env, "delivery_paths", ()),
+             )
+-            result += f"\n\n[Completed coder aid={aid}; adopt_agent can apply these changes]"
++            if not shared and not diff.strip():
++                result += (
++                    f"\n\n[Completed coder aid={aid}; WARNING: no worktree changes were captured "
++                    "(0-byte diff) — verify the coder edited files inside its own workspace (pwd) "
++                    "rather than another directory before adopting]"
++                )
++            else:
++                result += f"\n\n[Completed coder aid={aid}; adopt_agent can apply these changes]"
+         if aid is not None:
+             await self._trace_worktree_changes(aid, role, env, diff=diff)
+         if not diff:
+@@ -616,7 +623,10 @@ class SchedulerTeamMixin:
+                 await self._release_adopted_retention(aid, captured.patch, captured.delivery_diff)
+                 return f"Coder aid={aid} was already adopted."
+ 
++            applied_nonempty = False
++
+             async def apply_completed_changes() -> None:
++                nonlocal applied_nonempty
+                 physical = captured.delivery_diff is not None
+                 patch = captured.delivery_diff if physical else captured.patch
+                 physical_paths = captured.delivery_paths
+@@ -637,6 +647,7 @@ class SchedulerTeamMixin:
+                             else:
+                                 patch = await env.diff_captured(adopted.patch, captured.patch)
+                     if patch.strip():
++                        applied_nonempty = True
+                         if physical:
+                             await self._worktree_pool.adopt_captured(patch, physical_paths)
+                         else:
+@@ -655,6 +666,12 @@ class SchedulerTeamMixin:
+                 and getattr(child_env, "workspace", None) == getattr(parent_env, "workspace", None)
+             ):
+                 return f"Coder aid={aid} changes are already present in the shared delivery workspace."
++            if adopted is None and not applied_nonempty:
++                return (
++                    f"Coder aid={aid} produced no worktree changes (0-byte diff); "
++                    "nothing was applied to the delivery workspace. "
++                    "Spawn a fresh coder and verify it edits files inside its active workspace (pwd)."
++                )
+             return f"Adopted coder aid={aid}. Spawn a fresh tester to verify the delivery workspace."
+ 
+     async def _preserve_adoption_candidate(self, aid: int, patch: str) -> str:
+diff --git a/tests/runtime/test_docker_isolation.py b/tests/runtime/test_docker_isolation.py
+index 823fc25..4a08653 100644
+--- a/tests/runtime/test_docker_isolation.py
++++ b/tests/runtime/test_docker_isolation.py
+@@ -541,3 +541,20 @@ async def test_unproven_docker_cancellation_retains_unexported_candidate(tmp_pat
+         await pool.release()
+     assert (source / "answer.py").read_text() == "answer = 1\n"
+     assert subprocess.run(["docker", "inspect", container_id], capture_output=True).returncode != 0
++
++
++async def test_docker_isolation_backing_repo_does_not_leave_decoy_slash_workspace(tmp_path: Path) -> None:
++    image = os.environ.get("OPENCOLLAB_DOCKER_TEST_IMAGE")
++    if not image:
++        pytest.skip("OPENCOLLAB_DOCKER_TEST_IMAGE selects a local image with bash and git")
++    source = tmp_path / "source"
++    _repository(source)
++    pool = DockerIsolationPool(str(source), scope="session", options=DockerOptions(image=image))
++    try:
++        env = await pool.acquire("coder")
++        probe = await env.exec_cmd("test -e /workspace/answer.py && echo DECOY || echo ABSENT")
++        assert probe.returncode == 0
++        assert probe.stdout.strip() == "ABSENT"
++        assert await env.read_file("answer.py") == "answer = 1\n"
++    finally:
++        await pool.release()
+diff --git a/tests/workflows/test_team_agent_adoption.py b/tests/workflows/test_team_agent_adoption.py
+index a4fa310..737492d 100644
+--- a/tests/workflows/test_team_agent_adoption.py
++++ b/tests/workflows/test_team_agent_adoption.py
+@@ -185,3 +185,16 @@ async def test_completion_during_adoption_keeps_the_actually_delivered_receipt()
+     assert scheduler._completed_coder_diffs[7].patch == "third"
+     await scheduler.adopt_agent(0, 7)
+     assert applied == ["first", "first -> second", "second -> third"]
++
++
++async def test_empty_coder_diff_warns_and_does_not_claim_adoption():
++    scheduler, applied = _scheduler()
++    env = _CapturedEnvironment("")
++    scheduler._sessions[7] = SimpleNamespace(env=env)
++    text = await scheduler._append_worktree_diff(env, "done", aid=7, role="coder")
++    assert "Completed coder aid=7" in text
++    assert "no worktree changes were captured" in text
++    msg = await scheduler.adopt_agent(0, 7)
++    assert "produced no worktree changes" in msg
++    assert "Spawn a fresh tester" not in msg
++    assert applied == []

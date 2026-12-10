@@ -1,0 +1,150 @@
+{
+  "mode": "target_only",
+  "allow_self_edit": false,
+  "rounds_requested": 3,
+  "train_tasks": [
+    "sgf-parsing",
+    "wordy",
+    "variable-length-quantity",
+    "dominoes",
+    "rest-api",
+    "go-counting"
+  ],
+  "num_candidates": 3,
+  "best_idx": 2,
+  "val_aggregate_scores": [
+    0.3564083333333334,
+    0.4601233333333334,
+    0.7121216666666667
+  ],
+  "total_metric_calls": 42,
+  "eval_history": [
+    {
+      "eval_id": 1,
+      "candidate_key": "21ad1d09f3d3f77f",
+      "cache_hits": 6,
+      "tasks": [
+        "sgf-parsing",
+        "wordy",
+        "variable-length-quantity",
+        "dominoes",
+        "rest-api",
+        "go-counting"
+      ],
+      "mean_score": 0.3564,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 728649
+    },
+    {
+      "eval_id": 2,
+      "candidate_key": "21ad1d09f3d3f77f",
+      "cache_hits": 6,
+      "tasks": [
+        "wordy",
+        "dominoes",
+        "rest-api",
+        "variable-length-quantity",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.3564,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 728649
+    },
+    {
+      "eval_id": 3,
+      "candidate_key": "2f6830113ecb62bd",
+      "cache_hits": 0,
+      "tasks": [
+        "wordy",
+        "dominoes",
+        "rest-api",
+        "variable-length-quantity",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.4601,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 1053862
+    },
+    {
+      "eval_id": 4,
+      "candidate_key": "21ad1d09f3d3f77f",
+      "cache_hits": 6,
+      "tasks": [
+        "dominoes",
+        "wordy",
+        "variable-length-quantity",
+        "rest-api",
+        "sgf-parsing",
+        "go-counting"
+      ],
+      "mean_score": 0.3564,
+      "passed_tasks": 2,
+      "total_tasks": 6,
+      "total_tokens": 728649
+    },
+    {
+      "eval_id": 5,
+      "candidate_key": "911ab651b9f1581d",
+      "cache_hits": 0,
+      "tasks": [
+        "dominoes",
+        "wordy",
+        "variable-length-quantity",
+        "rest-api",
+        "sgf-parsing",
+        "go-counting"
+      ],
+      "mean_score": 0.7121,
+      "passed_tasks": 4,
+      "total_tasks": 6,
+      "total_tokens": 927674
+    },
+    {
+      "eval_id": 6,
+      "candidate_key": "911ab651b9f1581d",
+      "cache_hits": 6,
+      "tasks": [
+        "dominoes",
+        "variable-length-quantity",
+        "rest-api",
+        "wordy",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.7121,
+      "passed_tasks": 4,
+      "total_tasks": 6,
+      "total_tokens": 927674
+    },
+    {
+      "eval_id": 7,
+      "candidate_key": "911ab651b9f1581d",
+      "cache_hits": 6,
+      "tasks": [
+        "dominoes",
+        "variable-length-quantity",
+        "rest-api",
+        "wordy",
+        "go-counting",
+        "sgf-parsing"
+      ],
+      "mean_score": 0.7121,
+      "passed_tasks": 4,
+      "total_tasks": 6,
+      "total_tokens": 927674
+    }
+  ],
+  "improver_changed": false,
+  "changed_components": [
+    "analyst.md",
+    "coder.md",
+    "team_meta.yaml",
+    "tester.md"
+  ],
+  "best_candidate_dir": "runs/evolve_target_only/best_candidate"
+}
