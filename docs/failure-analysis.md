@@ -34,7 +34,7 @@ All five sanitized trajectories are saved under `examples/trajectories/`:
 
 4. **Analyst Output-Truncation Failure — `failure_team_gen0_analyst_truncation_dominoes.json`** (`team_gen0`, `dominoes`, `6/13` starter baseline, 13,227 tokens):
    - Analyst hit `output truncated: provider reached its generation limit` on step 2 before any `spawn_agent` call (`handoffs=[]`, `worktree_changes=[]`).
-   - GEPA RSI specifically identified this failure bucket in both `target_only` and `self_ref` and resolved it by enforcing short recon turns and immediate Coder delegation.
+   - The reflective RSI loop specifically identified this failure bucket in both `target_only` and `self_ref` and resolved it by enforcing short recon turns and immediate Coder delegation.
 
 5. **Same-Condition After-Fix Recovery — `success_after_fix_team_gen0_book_store.json`** (`team_gen0` on patched `8539c2b`, `book-store`, `20/20`):
    - Same unmodified Gen-0 prompt where `0d041fa` scored `0/20`.

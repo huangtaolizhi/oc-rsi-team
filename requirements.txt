@@ -1,0 +1,4 @@
+gepa==0.1.4
+pytest
+pytest-asyncio
+pyyaml

@@ -70,7 +70,7 @@ Ledger: `results/verified_gate_live.jsonl` (config: `configs/verified_gate_team/
 |---|---:|---:|---:|---:|
 | `team_gen0` (Before Fix, unpatched `0d041fa`) | 6 / 18 | 2 | 33.3% | **4 broken deliveries** |
 | `team_gen0` (After Fix, no gate, `8539c2b`) | 17 / 18 | 9 | 52.9% | **8 broken deliveries** |
-| `rsi_target_only` (GEPA evolved, no gate) | 16 / 18 | 11 | 68.8% | **5 broken deliveries** |
+| `rsi_target_only` (RSI evolved, no gate) | 16 / 18 | 11 | 68.8% | **5 broken deliveries** |
 | **`verified_gate_team` (Runtime Gate, `2fde11a`)** | **2 / 6** | **2** | **100.0% (2/2)** | **0 broken deliveries** |
 
 **Live Runtime Evidence (Sanitized Trajectories)**:
