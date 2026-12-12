@@ -14,7 +14,7 @@ import tempfile
 from typing import Any
 
 
-POLYGLOT_ROOT = Path("/home/ubuntu/oc-rsi-team/vendor/polyglot-benchmark/python/exercises/practice")
+POLYGLOT_ROOT = Path(__file__).resolve().parent.parent.parent / "vendor" / "polyglot-benchmark" / "python" / "exercises" / "practice"
 DEFAULT_DOCKER_IMAGE = "oc-py311-pytest:1"
 
 # 12 clean, well-specified Polyglot-Python exercises (all documented error messages,

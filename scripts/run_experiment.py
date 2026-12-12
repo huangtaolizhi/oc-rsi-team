@@ -21,7 +21,7 @@ from oc_rsi.config_compiler import load_seed_candidate, save_candidate
 from oc_rsi.evolution import run_rsi_evolution
 from oc_rsi.runner import run_single_task
 
-PROJECT_ROOT = Path("/home/ubuntu/oc-rsi-team")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SEED_DIR = PROJECT_ROOT / "configs" / "seed"
 
 
@@ -139,9 +139,16 @@ def cmd_eval(args: argparse.Namespace) -> None:
             arm_configs[arm] = gen0_yaml
         elif arm == "rsi_target_only":
             p = PROJECT_ROOT / "runs" / "evolve_target_only" / "best_candidate" / "team.yaml"
+            if not p.exists():
+                p = PROJECT_ROOT / "configs" / "evolved_target_only" / "team.yaml"
             arm_configs[arm] = p
         elif arm == "rsi_self_ref":
             p = PROJECT_ROOT / "runs" / "evolve_self_ref" / "best_candidate" / "team.yaml"
+            if not p.exists():
+                p = PROJECT_ROOT / "configs" / "evolved_self_ref" / "team.yaml"
+            arm_configs[arm] = p
+        elif arm in ("gate_off", "gate_verified"):
+            p = PROJECT_ROOT / "configs" / "gate_ab" / arm.split("_")[1] / "team.yaml"
             arm_configs[arm] = p
         elif arm == "verified_gate_team":
             p = PROJECT_ROOT / "configs" / "verified_gate_team" / "team.yaml"

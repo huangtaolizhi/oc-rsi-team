@@ -16,7 +16,7 @@ from oc_rsi.config_compiler import (
 from oc_rsi.evolution import run_rsi_evolution
 from oc_rsi.gepa_rsi import compute_composite_score, extract_json_proposal
 
-SEED_DIR = Path("/home/ubuntu/oc-rsi-team/configs/seed")
+SEED_DIR = Path(__file__).resolve().parent.parent / "configs" / "seed"
 
 
 def test_seed_candidate_valid_and_compiles():

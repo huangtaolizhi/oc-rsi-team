@@ -11,7 +11,7 @@ for split in ("train", "test"):
             "empty={empty_rate:.2f} gold={gold_rate:.2f} ok={ok}".format(**r)
         )
 print("ALL_OK:", rep["all_ok"])
-out = Path("/home/ubuntu/oc-rsi-team/results/preflight.json")
+out = Path(__file__).resolve().parent.parent / "results" / "preflight.json"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(rep, indent=2), encoding="utf-8")
 assert rep["all_ok"], "Preflight failed!"

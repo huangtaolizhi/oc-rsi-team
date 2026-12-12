@@ -183,7 +183,7 @@ def _print_markdown_table(title: str, summary: dict[str, Any]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Zero-API analysis for oc-rsi-team experiments")
-    ap.add_argument("--root", default="/home/ubuntu/oc-rsi-team")
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     ap.add_argument("--json-out", help="Optional path to write full JSON summary")
     args = ap.parse_args()
 
