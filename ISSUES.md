@@ -2,7 +2,7 @@
 
 本项目在 [OpenCollab](https://github.com/RISE-X-Lab/OpenCollab) `v0.9.6`（提交 `0d041fa`）的 `docker-session` 隔离模式下运行多智能体 Team 时，定位到一个由两处运行时实现叠加导致的确定性 Bug。本文记录现象、触发条件、零 API 复现方式、源码级根因、修复补丁以及同条件修复前后的定量对照。
 
-> **Issue 提交状态**：已完成上游 `RISE-X-Lab/OpenCollab` 全部 open / closed issue 查重（#277 / PR #279 针对的是 Duo 候选的 Bash 沙箱隔离，未涉及 Team `docker-session` 的 `/workspace` 诱饵副本与 `adopt_agent` 静默空采纳）。完整英文 Issue 模板草稿见 [docs/issue-report.md](docs/issue-report.md)，待审阅确认后提交至上游并回填链接。
+> **Issue 提交状态**：已完成上游 `RISE-X-Lab/OpenCollab` 全部 open / closed issue 查重（#277 / PR #279 针对的是 Duo 候选的 Bash 沙箱隔离，未涉及 Team `docker-session` 的 `/workspace` 诱饵副本与 `adopt_agent` 静默空采纳），并已正式提交至上游仓库：[RISE-X-Lab/OpenCollab#288](https://github.com/RISE-X-Lab/OpenCollab/issues/288)。完整英文 Issue 模板参考见 [docs/issue-report.md](docs/issue-report.md)。
 
 **目录**
 

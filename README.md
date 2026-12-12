@@ -319,7 +319,7 @@ Pilot 直接暴露了 `team_gen0` 的异常崩盘：8/12 次运行中 Coder 的 
 
 ```bash
 # 1. 克隆本项目与 OpenCollab 框架
-git clone https://github.com/guguolibai/oc-rsi-team.git
+git clone https://github.com/huangtaolizhi/oc-rsi-team.git
 cd oc-rsi-team
 git clone https://github.com/RISE-X-Lab/OpenCollab.git ../OpenCollab
 # 如需测试修复补丁或 Verified Delivery Gate，在 ../OpenCollab 应用 patches/ 下的补丁，
